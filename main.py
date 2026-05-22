@@ -5,13 +5,14 @@ from typing import List
 import traceback
 import sys
 import os
+import re
 from io import StringIO
 
-from google import genai
-from google.genai import types
+import google.generativeai as genai
 
 app = FastAPI()
 
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -20,15 +21,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# =========================
+# Models
+# =========================
+
 class CodeRequest(BaseModel):
     code: str
+
 
 class CodeResponse(BaseModel):
     error: List[int]
     result: str
 
-class ErrorAnalysis(BaseModel):
-    error_lines: List[int]
+# =========================
+# Tool Function
+# =========================
 
 def execute_python_code(code: str):
 
@@ -60,14 +67,24 @@ def execute_python_code(code: str):
         sys.stdout = old_stdout
         sys.stderr = old_stderr
 
+# =========================
+# AI Analysis
+# =========================
 
 def analyze_error_with_ai(code: str, tb: str):
 
-    client = genai.Client(
-        api_key=os.environ.get("GEMINI_API_KEY")
-    )
+    try:
 
-    prompt = f"""
+        api_key = os.environ.get("GEMINI_API_KEY")
+
+        if not api_key:
+            return []
+
+        genai.configure(api_key=api_key)
+
+        model = genai.GenerativeModel("gemini-1.5-flash")
+
+        prompt = f"""
 Analyze this Python code and traceback.
 
 Identify the exact line number(s)
@@ -79,24 +96,23 @@ CODE:
 TRACEBACK:
 {tb}
 
-Return only the line numbers.
+Return only line numbers.
 """
 
-    response = client.models.generate_content(
-        model="gemini-1.5-flash",
-        contents=prompt
-    )
+        response = model.generate_content(prompt)
 
-    text = response.text
+        lines = re.findall(r'\d+', response.text)
 
-    import re
+        return [int(x) for x in lines]
 
-    lines = re.findall(r'\d+', text)
+    except:
+        return []
 
-    return [int(x) for x in lines]
+# =========================
+# Endpoint
+# =========================
 
-
-@app.post("/code-interpreter")
+@app.post("/code-interpreter", response_model=CodeResponse)
 def code_interpreter(req: CodeRequest):
 
     execution = execute_python_code(req.code)
@@ -117,6 +133,9 @@ def code_interpreter(req: CodeRequest):
         "result": execution["output"]
     }
 
+# =========================
+# Root
+# =========================
 
 @app.get("/")
 def root():
